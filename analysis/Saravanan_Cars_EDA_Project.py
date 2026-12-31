@@ -34,6 +34,7 @@ import contextlib
 import html
 import importlib.util
 import io
+import json
 import os
 import re
 import shutil
@@ -81,8 +82,16 @@ ACCESS_DATE_UTC = datetime.now(timezone.utc).strftime("%d %B %Y")
 REPORT_DATE_STR = datetime.now().strftime("%d %B %Y")
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent if SCRIPT_DIR.name == "analysis" else SCRIPT_DIR
 REPORT_FILENAME = "Saravanan_Cars_EDA_Report.pdf"
-DEFAULT_REPORT_PATH = SCRIPT_DIR / REPORT_FILENAME
+DEFAULT_REPORT_PATH = (
+    REPO_ROOT / "reports" / REPORT_FILENAME
+    if SCRIPT_DIR.name == "analysis" or (REPO_ROOT / "reports").is_dir()
+    else SCRIPT_DIR / REPORT_FILENAME
+)
+DEFAULT_WEB_SUMMARY_PATH = REPO_ROOT / "web" / "lib" / "generated" / "autoscope-summary.json"
+DEFAULT_WEB_RECORDS_PATH = REPO_ROOT / "web" / "public" / "data" / "records.json"
+DEFAULT_WEB_PDF_COPY_PATH = REPO_ROOT / "web" / "public" / REPORT_FILENAME
 TEMP_CACHE_DIR = Path(tempfile.gettempdir()) / "autoscope_eda_cache"
 CACHED_CSV_PATH = TEMP_CACHE_DIR / "car_details_v3.csv"
 
@@ -3364,10 +3373,476 @@ def generate_pdf_report(
     )
     story.append(ref_tbl)
 
+    output_pdf.parent.mkdir(parents=True, exist_ok=True)
     doc.build(story)
     if not output_pdf.is_file() or output_pdf.stat().st_size == 0:
         raise RuntimeError(f"Failed to generate non-empty PDF report at {output_pdf}")
     print(f"PDF report generated: {output_pdf} ({output_pdf.stat().st_size / 1024:,.1f} KB)")
+
+
+def export_dashboard_json(
+    df_clean: pd.DataFrame,
+    results: AnalysisResults,
+    summary_path: Path = DEFAULT_WEB_SUMMARY_PATH,
+    records_path: Path = DEFAULT_WEB_RECORDS_PATH,
+) -> None:
+    """
+    Export Python-computed EDA statistics, chart-ready aggregations, verified insights,
+    and cleaned vehicle records to JSON for the Next.js / Vercel dashboard.
+    Reuses existing `results` and `df_clean` without duplicating statistical logic.
+    """
+    print_banner("WEB DASHBOARD JSON EXPORT")
+
+    def _clean_val(val):
+        if pd.isna(val):
+            return None
+        if isinstance(val, (np.integer,)):
+            return int(val)
+        if isinstance(val, (np.floating, float)):
+            f = float(val)
+            return round(f, 4) if np.isfinite(f) else None
+        if isinstance(val, (np.bool_, bool)):
+            return bool(val)
+        return val
+
+    em = results.extra_metrics
+    # 1. Price distribution bins (Linear ₹0-₹30L & Log buckets across 100% of records)
+    prices_l = df_clean["selling_price_lakhs"].dropna().to_numpy(dtype=float)
+    p_focus = prices_l[prices_l <= 30.0]
+    lin_edges = np.linspace(0, 30, 16)  # ₹2L buckets
+    lin_counts, _ = np.histogram(p_focus, bins=lin_edges)
+    linear_bins = [
+        {
+            "bucket": f"₹{int(lin_edges[i])}–{int(lin_edges[i + 1])}L",
+            "minL": float(lin_edges[i]),
+            "maxL": float(lin_edges[i + 1]),
+            "count": int(lin_counts[i]),
+            "sharePct": round((int(lin_counts[i]) / len(df_clean)) * 100.0, 2),
+        }
+        for i in range(len(lin_counts))
+    ]
+
+    log_specs = [
+        ("< ₹1L", 0.0, 1.0),
+        ("₹1–2L", 1.0, 2.0),
+        ("₹2–4L", 2.0, 4.0),
+        ("₹4–6L", 4.0, 6.0),
+        ("₹6–10L", 6.0, 10.0),
+        ("₹10–20L", 10.0, 20.0),
+        ("₹20–40L", 20.0, 40.0),
+        ("₹40L+", 40.0, float("inf")),
+    ]
+    log_bins = []
+    for label, lo, hi in log_specs:
+        cnt = int(((prices_l >= lo) & (prices_l < hi)).sum())
+        log_bins.append(
+            {
+                "bucket": label,
+                "count": cnt,
+                "sharePct": round((cnt / len(df_clean)) * 100.0, 2),
+            }
+        )
+
+    # 2. Brand volume (Top 15) enriched with median price & automatic share
+    brand_auto = (
+        df_clean.groupby("brand")["transmission"]
+        .apply(lambda s: (s == "Automatic").mean() * 100.0)
+        .to_dict()
+    )
+    brand_med = df_clean.groupby("brand")["selling_price_lakhs"].median().to_dict()
+    brand_volume = [
+        {
+            "brand": str(r["Brand"]),
+            "count": int(r["Count"]),
+            "sharePct": round(float(r["Share %"]), 2),
+            "medianPriceL": round(float(brand_med.get(r["Brand"], 0.0)), 2),
+            "automaticPct": round(float(brand_auto.get(r["Brand"], 0.0)), 1),
+        }
+        for _, r in results.top_brands.head(15).iterrows()
+    ]
+
+    # 3. Fuel & Transmission breakdown
+    km_by_fuel = em.get("median_km_by_fuel", {})
+    fuel_breakdown = [
+        {
+            "fuel": str(r["fuel"]),
+            "count": int(r["Count"]),
+            "sharePct": round((int(r["Count"]) / len(df_clean)) * 100.0, 2),
+            "mean": round(float(r["Mean"]), 2),
+            "median": round(float(r["Median"]), 2),
+            "q1": round(float(r["Q1"]), 2),
+            "q3": round(float(r["Q3"]), 2),
+            "min": round(float(r["Min"]), 2),
+            "max": round(float(r["Max"]), 2),
+            "medianKmDriven": int(km_by_fuel.get(r["fuel"], 0)),
+        }
+        for _, r in results.fuel_price_stats.iterrows()
+    ]
+
+    trans_age = em.get("trans_median_age", {})
+    trans_pwr = em.get("trans_median_power", {})
+    transmission_breakdown = [
+        {
+            "transmission": str(r["transmission"]),
+            "count": int(r["Count"]),
+            "sharePct": round((int(r["Count"]) / len(df_clean)) * 100.0, 2),
+            "mean": round(float(r["Mean"]), 2),
+            "median": round(float(r["Median"]), 2),
+            "q1": round(float(r["Q1"]), 2),
+            "q3": round(float(r["Q3"]), 2),
+            "min": round(float(r["Min"]), 2),
+            "max": round(float(r["Max"]), 2),
+            "medianAge": float(trans_age.get(r["transmission"], 0.0)),
+            "medianPowerBhp": round(float(trans_pwr.get(r["transmission"], 0.0)), 1),
+        }
+        for _, r in results.trans_price_stats.iterrows()
+    ]
+
+    # 4. Age vs Price (cohorts + per-age trend lines by transmission)
+    base_cohort_med = float(results.age_cohort_stats.iloc[0]["Median"])
+    age_cohorts = [
+        {
+            "cohort": str(r["Age Cohort"]),
+            "count": int(r["Count"]),
+            "sharePct": round((int(r["Count"]) / len(df_clean)) * 100.0, 1),
+            "mean": round(float(r["Mean"]), 2),
+            "median": round(float(r["Median"]), 2),
+            "changePct": 0.0 if i == 0 else round(((float(r["Median"]) / base_cohort_med) - 1.0) * 100.0, 1),
+        }
+        for i, (_, r) in enumerate(results.age_cohort_stats.iterrows())
+    ]
+
+    m_trend = df_clean[df_clean["transmission"] == "Manual"].groupby("vehicle_age")["selling_price_lakhs"].agg(["count", "median"])
+    a_trend = df_clean[df_clean["transmission"] == "Automatic"].groupby("vehicle_age")["selling_price_lakhs"].agg(["count", "median"])
+    all_ages = sorted(set(m_trend.index).union(set(a_trend.index)))
+    trend_by_age = []
+    for age in all_ages:
+        if age > 22:
+            continue
+        m_cnt = int(m_trend.loc[age, "count"]) if age in m_trend.index else 0
+        a_cnt = int(a_trend.loc[age, "count"]) if age in a_trend.index else 0
+        trend_by_age.append(
+            {
+                "age": int(age),
+                "manualMedian": round(float(m_trend.loc[age, "median"]), 2) if m_cnt >= 5 else None,
+                "manualCount": m_cnt,
+                "automaticMedian": round(float(a_trend.loc[age, "median"]), 2) if a_cnt >= 5 else None,
+                "automaticCount": a_cnt,
+            }
+        )
+
+    # Deterministic representative sample (450 points + key extremes) for responsive browser scatter plots
+    sample_idx = set(df_clean.sample(n=min(420, len(df_clean)), random_state=42).index.tolist())
+    sample_idx.update(df_clean.index[df_clean["km_anomaly_flag"]].tolist())
+    sample_idx.add(int(df_clean["selling_price"].idxmax()))
+    sample_idx.add(int(df_clean["selling_price"].idxmin()))
+    sample_idx.add(int(df_clean["vehicle_age"].idxmax()))
+    scatter_sample = []
+    for idx in sorted(sample_idx):
+        row = df_clean.loc[idx]
+        scatter_sample.append(
+            {
+                "name": str(row["name"]),
+                "brand": str(row["brand"]),
+                "age": int(row["vehicle_age"]),
+                "year": int(row["year"]),
+                "priceL": round(float(row["selling_price_lakhs"]), 2),
+                "km": int(row["km_driven"]),
+                "mileageKmpl": _clean_val(row["mileage_kmpl"]),
+                "fuel": str(row["fuel"]),
+                "transmission": str(row["transmission"]),
+                "anomaly": bool(row["km_anomaly_flag"]),
+            }
+        )
+
+    # Mileage (kmpl) vs Price binned summary (Petrol & Diesel only)
+    kmpl_df = df_clean.dropna(subset=["mileage_kmpl"]).copy()
+    kmpl_bins_spec = [
+        ("< 12", 0.0, 12.0),
+        ("12–16", 12.0, 16.0),
+        ("16–20", 16.0, 20.0),
+        ("20–24", 20.0, 24.0),
+        ("24+", 24.0, 100.0),
+    ]
+    mileage_bins = []
+    for lbl, lo, hi in kmpl_bins_spec:
+        sub = kmpl_df[(kmpl_df["mileage_kmpl"] >= lo) & (kmpl_df["mileage_kmpl"] < hi)]
+        mileage_bins.append(
+            {
+                "bucket": f"{lbl} kmpl",
+                "count": int(len(sub)),
+                "medianPriceL": round(float(sub["selling_price_lakhs"].median()), 2) if len(sub) else None,
+                "meanPriceL": round(float(sub["selling_price_lakhs"].mean()), 2) if len(sub) else None,
+            }
+        )
+
+    # 5. Average & Median Price by Brand (n >= 15)
+    brand_price_ranked = [
+        {
+            "brand": str(r["brand"]),
+            "count": int(r["Count"]),
+            "mean": round(float(r["Mean"]), 2),
+            "median": round(float(r["Median"]), 2),
+            "q1": round(float(r["Q1"]), 2),
+            "q3": round(float(r["Q3"]), 2),
+        }
+        for _, r in results.brand_price_ranked.iterrows()
+    ]
+
+    # 6. Correlation matrices
+    corr_labels = list(results.pearson_corr.columns)
+    pearson_grid = [
+        [round(float(results.pearson_corr.iloc[i, j]), 3) for j in range(len(corr_labels))]
+        for i in range(len(corr_labels))
+    ]
+    spearman_grid = [
+        [round(float(results.spearman_corr.iloc[i, j]), 3) for j in range(len(corr_labels))]
+        for i in range(len(corr_labels))
+    ]
+
+    # 7. Categorical tables
+    categorical_tables = {}
+    for col, key_name, p_df in [
+        ("fuel", "fuel", results.fuel_price_stats),
+        ("transmission", "transmission", results.trans_price_stats),
+        ("owner", "owner", results.owner_price_stats),
+        ("seller_type", "sellerType", results.seller_price_stats),
+    ]:
+        merged = results.categorical_stats[col].merge(
+            p_df[[col, "Median", "Mean"]].rename(columns={col: "Category"}), on="Category", how="left"
+        )
+        categorical_tables[key_name] = [
+            {
+                "category": str(r["Category"]),
+                "count": int(r["Count"]),
+                "sharePct": round(float(r["Share %"]), 2),
+                "medianPriceL": round(float(r["Median"]), 2),
+                "meanPriceL": round(float(r["Mean"]), 2),
+            }
+            for _, r in merged.iterrows()
+        ]
+
+    summary_payload = {
+        "meta": {
+            "projectTitle": PROJECT_TITLE,
+            "shortTitle": PROJECT_SHORT_TITLE,
+            "subtitle": PROJECT_SUBTITLE,
+            "studentName": STUDENT_NAME,
+            "batchLabel": BATCH_LABEL,
+            "category": PROJECT_CATEGORY,
+            "datasetName": DATASET_NAME,
+            "originalSource": DATASET_ORIGINAL_SOURCE,
+            "kaggleUrl": DATASET_KAGGLE_REF,
+            "mirrorUrl": DATASET_URL,
+            "license": DATASET_LICENSE,
+            "currencyNote": PRICE_CURRENCY_NOTE,
+            "accessDateUtc": ACCESS_DATE_UTC,
+            "reportDate": REPORT_DATE_STR,
+            "referenceYear": int(results.reference_year),
+            "minBrandSample": MIN_BRAND_SAMPLE_FOR_RANKING,
+            "githubUrl": "https://github.com/Saravanan-Codez/AutoScope",
+            "pdfPath": f"/{REPORT_FILENAME}",
+        },
+        "overview": {
+            "rawRows": int(results.raw_shape[0]),
+            "rawCols": int(results.raw_shape[1]),
+            "cleanRows": int(results.clean_shape[0]),
+            "cleanCols": int(results.clean_shape[1]),
+            "uniqueBrands": int(em["n_brands"]),
+            "topBrand": str(em["top1_brand"]),
+            "topBrandSharePct": round(float(em["top1_share"]), 1),
+            "top4SharePct": round(float(em["top4_share"]), 1),
+            "duplicatesRemoved": int(results.duplicate_count_raw),
+            "duplicatesPct": round(float(results.duplicate_pct_raw), 2),
+            "missingSpecRowsRetained": int(results.rows_with_any_missing_clean_core),
+            "meanPriceInr": round(float(em["price_mean_inr"]), 2),
+            "medianPriceInr": round(float(em["price_median_inr"]), 2),
+            "minPriceInr": int(em["price_min_inr"]),
+            "maxPriceInr": int(em["price_max_inr"]),
+            "meanPriceL": round(float(em["price_mean_inr"]) / 100_000.0, 2),
+            "medianPriceL": round(float(em["price_median_inr"]) / 100_000.0, 2),
+            "minPriceL": round(float(em["price_min_inr"]) / 100_000.0, 2),
+            "maxPriceL": round(float(em["price_max_inr"]) / 100_000.0, 2),
+            "p95PriceL": round(float(em["price_p95_inr"]) / 100_000.0, 2),
+            "under10LPct": round(float(em["under_10l_pct"]), 1),
+            "over30LCount": int(em["over_30l_count"]),
+            "yearMin": int(df_clean["year"].min()),
+            "yearMax": int(df_clean["year"].max()),
+        },
+        "cleaning": {
+            "dupExclPrice": int(results.dup_excl_price_raw),
+            "rowsMissingRaw": int(results.rows_with_any_missing_raw),
+            "rowsMissingDedup": int(results.rows_with_any_missing_dedup),
+            "rowsMissingCleanCore": int(results.rows_with_any_missing_clean_core),
+            "mileageUnitsRaw": {str(k): int(v) for k, v in results.mileage_units_raw.items()},
+            "invalidMileageZero": int(results.invalid_mileage_zero_dedup),
+            "invalidPowerZero": int(results.invalid_power_zero_dedup),
+            "invalidPowerBlank": int(results.invalid_power_blank_dedup),
+            "missingAudit": [
+                {
+                    "column": str(r["Column"]),
+                    "rawMissing": int(r["Raw Missing"]),
+                    "rawPct": round(float(r["Raw %"]), 2),
+                    "dedupMissing": int(r["Post-Dedup Missing"]),
+                    "dedupPct": round(float(r["Post-Dedup %"]), 2),
+                    "issues": str(r["Issues Found"]),
+                    "action": str(r["Action"]),
+                }
+                for _, r in results.missing_audit.iterrows()
+            ],
+            "cleaningLog": [
+                {"step": s, "impact": i, "rationale": r} for s, i, r in results.cleaning_log
+            ],
+            "flaggedAnomalies": [
+                {
+                    "category": str(r["Category"]),
+                    "vehicleName": str(r["Vehicle Name"]),
+                    "year": int(r["Year"]),
+                    "observedValue": str(r["Observed Value"]),
+                    "assessment": str(r["Assessment"]),
+                }
+                for _, r in results.flagged_anomalies.iterrows()
+            ],
+        },
+        "descriptiveStats": {
+            "numerical": [
+                {
+                    "feature": str(r["Feature"]),
+                    "column": str(r["Column"]),
+                    "count": int(r["Count"]),
+                    "mean": round(float(r["Mean"]), 2),
+                    "median": round(float(r["Median"]), 2),
+                    "std": round(float(r["Std"]), 2),
+                    "min": round(float(r["Min"]), 2),
+                    "q1": round(float(r["Q1"]), 2),
+                    "q3": round(float(r["Q3"]), 2),
+                    "iqr": round(float(r["IQR"]), 2),
+                    "max": round(float(r["Max"]), 2),
+                    "skewness": round(float(r["Skewness"]), 2),
+                }
+                for _, r in results.numeric_stats.iterrows()
+            ],
+            "mileageKmkg": {
+                k: (int(v) if "count" in k.lower() else round(float(v), 2))
+                for k, v in results.mileage_kmkg_stats.items()
+            },
+            "categorical": categorical_tables,
+            "outlierSummary": [
+                {
+                    "feature": str(r["Feature"]),
+                    "q1": round(float(r["Q1"]), 2),
+                    "q3": round(float(r["Q3"]), 2),
+                    "iqr": round(float(r["IQR"]), 2),
+                    "lowerFence": round(float(r["Lower Fence"]), 2),
+                    "upperFence": round(float(r["Upper Fence"]), 2),
+                    "lowOutliers": int(r["Low Outliers"]),
+                    "highOutliers": int(r["High Outliers"]),
+                    "totalPct": round(float(r["Total %"]), 2),
+                }
+                for _, r in results.outlier_summary.iterrows()
+            ],
+        },
+        "charts": {
+            "priceDistribution": {
+                "linearBins": linear_bins,
+                "logBins": log_bins,
+                "omittedLuxuryCount": int(em["over_30l_count"]),
+                "observation": results.chart_observations.get("chart2", ""),
+            },
+            "brandVolume": {
+                "items": brand_volume,
+                "observation": results.chart_observations.get("chart1", ""),
+            },
+            "fuelDistribution": {
+                "items": fuel_breakdown,
+                "observation": results.chart_observations.get("chart3", ""),
+            },
+            "transmissionDistribution": {
+                "items": transmission_breakdown,
+                "observation": results.chart_observations.get("chart3", ""),
+            },
+            "ageVsPrice": {
+                "cohorts": age_cohorts,
+                "trendByAge": trend_by_age,
+                "scatterSample": scatter_sample,
+                "pearsonR": round(float(results.pearson_corr.loc["Selling Price", "Vehicle Age"]), 3),
+                "spearmanRho": round(float(results.spearman_corr.loc["Selling Price", "Vehicle Age"]), 3),
+                "observation": results.chart_observations.get("chart4", ""),
+            },
+            "usageAndMileageVsPrice": {
+                "kmPearsonR": round(float(results.pearson_corr.loc["Selling Price", "Km Driven"]), 3),
+                "kmSpearmanRho": round(float(results.spearman_corr.loc["Selling Price", "Km Driven"]), 3),
+                "kmObservation": results.chart_observations.get("chart5", ""),
+                "mileagePearsonR": round(float(results.pearson_corr.loc["Selling Price", "Mileage (kmpl)*"]), 3),
+                "mileageSpearmanRho": round(float(results.spearman_corr.loc["Selling Price", "Mileage (kmpl)*"]), 3),
+                "mileageBins": mileage_bins,
+                "mileageObservation": (
+                    f"Across {len(kmpl_df):,} Petrol/Diesel vehicles, rated efficiency (kmpl) shows a weak negative "
+                    f"linear correlation with price (r = {results.pearson_corr.loc['Selling Price', 'Mileage (kmpl)*']:.2f}), "
+                    f"because smaller economy hatchbacks deliver high kmpl while heavier premium SUVs and sedans consume more fuel."
+                ),
+            },
+            "brandPriceRanked": {
+                "items": brand_price_ranked,
+                "observation": results.chart_observations.get("chart7", ""),
+            },
+            "correlationMatrix": {
+                "labels": corr_labels,
+                "pearson": pearson_grid,
+                "spearman": spearman_grid,
+                "nKmpl": int(kmpl_df.shape[0]),
+                "observation": results.chart_observations.get("chart6", ""),
+            },
+        },
+        "insights": [
+            {"id": idx, "title": title, "accent": accent, "body": body}
+            for idx, (title, accent, body) in enumerate(results.insights, 1)
+        ],
+        "explorerMeta": {
+            "totalRecords": int(len(df_clean)),
+            "brands": sorted(df_clean["brand"].dropna().unique().tolist()),
+            "fuels": sorted(df_clean["fuel"].dropna().unique().tolist()),
+            "transmissions": sorted(df_clean["transmission"].dropna().unique().tolist()),
+            "owners": sorted(df_clean["owner"].dropna().unique().tolist()),
+            "sellerTypes": sorted(df_clean["seller_type"].dropna().unique().tolist()),
+        },
+    }
+
+    # Export compact record array for Dataset Explorer
+    records_list = []
+    for idx, row in df_clean.iterrows():
+        records_list.append(
+            {
+                "id": int(idx) + 1,
+                "name": str(row["name"]),
+                "brand": str(row["brand"]),
+                "year": int(row["year"]),
+                "age": int(row["vehicle_age"]),
+                "price": int(row["selling_price"]),
+                "priceL": round(float(row["selling_price_lakhs"]), 2),
+                "km": int(row["km_driven"]),
+                "fuel": str(row["fuel"]),
+                "sellerType": str(row["seller_type"]),
+                "transmission": str(row["transmission"]),
+                "owner": str(row["owner"]),
+                "mileage": _clean_val(row["mileage_value"]),
+                "mileageUnit": _clean_val(row["mileage_unit"]),
+                "engineCc": _clean_val(row["engine_cc"]),
+                "powerBhp": _clean_val(row["max_power_bhp"]),
+                "seats": _clean_val(row["seats"]),
+                "kmAnomaly": bool(row["km_anomaly_flag"]),
+            }
+        )
+
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    records_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(json.dumps(summary_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    records_path.write_text(json.dumps(records_list, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+    print(
+        f"Exported dashboard JSON: {summary_path.name} ({summary_path.stat().st_size / 1024:,.1f} KB), "
+        f"{records_path.name} ({records_path.stat().st_size / 1024:,.1f} KB)"
+    )
 
 
 # ==============================================================================
@@ -3380,6 +3855,7 @@ class CliState:
     local_csv: Optional[str] = None
     output_pdf: Path = field(default_factory=lambda: DEFAULT_REPORT_PATH)
     force_refresh: bool = False
+    export_json: bool = False
     df_raw: Optional[pd.DataFrame] = None
     df_clean: Optional[pd.DataFrame] = None
     results: AnalysisResults = field(default_factory=AnalysisResults)
@@ -3565,6 +4041,18 @@ def run_complete_analysis(
         # Step 8: Build PDF report
         _print_progress(8, total_steps, "Building PDF report...", state.output_pdf.name)
         _run_quiet_step(generate_pdf_report, df_clean, results, state.output_pdf)
+
+        # Optional Web Dashboard JSON + PDF sync when web/ directory exists or --export-json requested
+        if state.export_json or (REPO_ROOT / "web").is_dir():
+            _run_quiet_step(
+                export_dashboard_json,
+                df_clean,
+                results,
+                DEFAULT_WEB_SUMMARY_PATH,
+                DEFAULT_WEB_RECORDS_PATH,
+            )
+            if (REPO_ROOT / "web" / "public").is_dir() and state.output_pdf.is_file():
+                shutil.copy2(state.output_pdf, DEFAULT_WEB_PDF_COPY_PATH)
 
         state.df_raw = df_raw
         state.df_clean = df_clean
@@ -3851,6 +4339,11 @@ def parse_cli_args() -> argparse.Namespace:
         action="store_true",
         help="Disable ANSI terminal colors and output plain text.",
     )
+    parser.add_argument(
+        "--export-json",
+        action="store_true",
+        help="Export structured JSON datasets for the Next.js web dashboard.",
+    )
     return parser.parse_args()
 
 
@@ -3909,6 +4402,7 @@ def main() -> None:
         local_csv=args.local_csv,
         output_pdf=Path(args.output_pdf).resolve(),
         force_refresh=args.refresh,
+        export_json=args.export_json,
     )
     atexit.register(state.cleanup_temp_charts)
 

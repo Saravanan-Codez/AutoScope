@@ -10,7 +10,7 @@
 AutoScope combines a reproducible Python EDA & ReportLab PDF reporting engine with an interactive dark-first Next.js analytics dashboard deployable on Vercel. Every metric, chart, and insight displayed in the web application is exported directly from the authoritative Python pipeline—with zero fabricated values and zero machine-learning models.
 
 - **GitHub Repository:** `https://github.com/Saravanan-Codez/AutoScope`
-- **Live Vercel Dashboard:** `[Add your Vercel deployment URL after importing the web/ directory]`
+- **Live Vercel Dashboard:** `https://auto-scope-south.vercel.app/`
 - **Academic PDF Report:** [`reports/Saravanan_Cars_EDA_Report.pdf`](reports/Saravanan_Cars_EDA_Report.pdf)
 
 ---

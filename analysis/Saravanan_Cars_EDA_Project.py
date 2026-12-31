@@ -62,7 +62,7 @@ PROJECT_SUBTITLE = (
     "Data Quality Through Exploratory Data Analysis."
 )
 STUDENT_NAME = "Saravanan"
-BATCH_LABEL = "[Insert Batch]"
+BATCH_LABEL = "[November 2026 Batch]"
 PROJECT_CATEGORY = "Python / Data Analytics / Exploratory Data Analysis"
 
 DATASET_NAME = "Vehicle Dataset from CarDekho (Car details v3.csv)"

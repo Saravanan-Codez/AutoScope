@@ -61,8 +61,8 @@ PROJECT_SUBTITLE = (
     "Discovering Trends, Pricing Patterns, Vehicle Characteristics and "
     "Data Quality Through Exploratory Data Analysis."
 )
-STUDENT_NAME = "Saravanan"
-BATCH_LABEL = "[November 2026 Batch]"
+STUDENT_NAME = "Saravanan S"
+BATCH_LABEL = "November 2026"
 PROJECT_CATEGORY = "Python / Data Analytics / Exploratory Data Analysis"
 
 DATASET_NAME = "Vehicle Dataset from CarDekho (Car details v3.csv)"
@@ -2477,7 +2477,7 @@ def generate_pdf_report(
     meta_rows = [
         [meta_hdr, ""],
         [Paragraph("<b>Student Name</b>", styles["body_left"]), Paragraph(esc(STUDENT_NAME), styles["body_left"])],
-        [Paragraph("<b>Batch</b>", styles["body_left"]), Paragraph(f"{esc(BATCH_LABEL)}  <i>(placeholder — replace before final submission if required)</i>", styles["body_left"])],
+        [Paragraph("<b>Batch</b>", styles["body_left"]), Paragraph(esc(BATCH_LABEL), styles["body_left"])],
         [Paragraph("<b>Project Category</b>", styles["body_left"]), Paragraph(esc(PROJECT_CATEGORY) + " — <b>EDA-Only (No ML Model)</b>", styles["body_left"])],
         [Paragraph("<b>Project Title</b>", styles["body_left"]), Paragraph(esc(PROJECT_TITLE), styles["body_left"])],
         [Paragraph("<b>Dataset Name</b>", styles["body_left"]), Paragraph(esc(DATASET_NAME), styles["body_left"])],
@@ -3641,6 +3641,7 @@ def export_dashboard_json(
             "referenceYear": int(results.reference_year),
             "minBrandSample": MIN_BRAND_SAMPLE_FOR_RANKING,
             "githubUrl": "https://github.com/Saravanan-Codez/AutoScope",
+            "liveUrl": "https://auto-scope-south.vercel.app/",
             "pdfPath": f"/{REPORT_FILENAME}",
         },
         "overview": {

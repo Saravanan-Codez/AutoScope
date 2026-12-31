@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { BarChart3, FileText, Github, Menu, X } from "lucide-react";
+import { FileText, Github, Menu, X } from "lucide-react";
 
 const NAV_LINKS = [
   { href: "#overview", label: "Overview" },
@@ -24,8 +24,15 @@ export function Navbar({ githubUrl, pdfPath }: NavbarProps) {
     <header className="sticky top-0 z-50 border-b border-white/[0.08] bg-[#07090d]/80 backdrop-blur-xl">
       <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
         <a href="#overview" className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-400/30 bg-sky-500/10 text-sky-400">
-            <BarChart3 className="h-4 w-4" />
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-400/30 bg-sky-500/10">
+            <svg viewBox="0 0 64 64" fill="none" className="h-5 w-5" aria-hidden="true">
+              <circle cx="32" cy="32" r="20" stroke="#1E293B" strokeWidth="3" />
+              <path d="M15 32A17 17 0 0 1 49 32" stroke="#38BDF8" strokeWidth="3.5" strokeLinecap="round" />
+              <rect x="20" y="34" width="6" height="13" rx="1.5" fill="#2DD4BF" />
+              <rect x="29" y="26" width="6" height="21" rx="1.5" fill="#38BDF8" />
+              <rect x="38" y="31" width="6" height="16" rx="1.5" fill="#60A5FA" />
+              <circle cx="32" cy="15" r="2.6" fill="#38BDF8" />
+            </svg>
           </span>
           <div className="flex items-center gap-2">
             <span className="text-sm font-semibold tracking-tight text-white">

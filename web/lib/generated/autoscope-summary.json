@@ -3,8 +3,8 @@
     "projectTitle": "AutoScope — Exploratory Data Analysis of the Indian Used-Car Market",
     "shortTitle": "AutoScope: Indian Used-Car Market EDA",
     "subtitle": "Discovering Trends, Pricing Patterns, Vehicle Characteristics and Data Quality Through Exploratory Data Analysis.",
-    "studentName": "Saravanan",
-    "batchLabel": "[Insert Batch]",
+    "studentName": "Saravanan S",
+    "batchLabel": "November 2026",
     "category": "Python / Data Analytics / Exploratory Data Analysis",
     "datasetName": "Vehicle Dataset from CarDekho (Car details v3.csv)",
     "originalSource": "CarDekho listings via Kaggle (compiled by Nehal Birla)",
@@ -17,6 +17,7 @@
     "referenceYear": 2020,
     "minBrandSample": 15,
     "githubUrl": "https://github.com/Saravanan-Codez/AutoScope",
+    "liveUrl": "https://auto-scope-south.vercel.app/",
     "pdfPath": "/Saravanan_Cars_EDA_Report.pdf"
   },
   "overview": {

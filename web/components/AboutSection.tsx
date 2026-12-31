@@ -77,6 +77,23 @@ export function AboutSection({ data }: AboutSectionProps) {
                   <dd className="font-medium text-white">{meta.studentName}</dd>
                 </div>
                 <div className="flex justify-between gap-4 border-b border-white/[0.06] pb-2">
+                  <dt className="text-zinc-400">Batch</dt>
+                  <dd className="font-medium text-zinc-200">{meta.batchLabel}</dd>
+                </div>
+                <div className="flex justify-between gap-4 border-b border-white/[0.06] pb-2">
+                  <dt className="text-zinc-400">Live Dashboard</dt>
+                  <dd>
+                    <a
+                      href={meta.liveUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-mono text-sky-300 hover:text-sky-200"
+                    >
+                      auto-scope-south.vercel.app
+                    </a>
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4 border-b border-white/[0.06] pb-2">
                   <dt className="text-zinc-400">Project Scope</dt>
                   <dd className="font-medium text-zinc-200">EDA-Only (No ML Model)</dd>
                 </div>

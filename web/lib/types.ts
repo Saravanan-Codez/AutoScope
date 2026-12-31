@@ -199,6 +199,7 @@ export interface AutoScopeSummary {
     referenceYear: number;
     minBrandSample: number;
     githubUrl: string;
+    liveUrl: string;
     pdfPath: string;
   };
   overview: {
